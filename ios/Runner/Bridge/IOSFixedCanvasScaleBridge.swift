@@ -11,6 +11,7 @@ import WebKit
   private let channel: FlutterMethodChannel
   private weak var boundWebView: WKWebView?
   private var geometryReporter: IOSCanvasGeometryView?
+  private var boundsObservation: NSKeyValueObservation?
   private var debounceWorkItem: DispatchWorkItem?
   private var bindingGeneration = 0
   private var wasPinchEnabled: Bool?
@@ -69,8 +70,14 @@ import WebKit
     geometryReporter?.removeFromSuperview()
     boundWebView = webView
     wasPinchEnabled = webView.scrollView.pinchGestureRecognizer?.isEnabled
-    // UIKit can resize a platform view through setFrame without emitting KVO
-    // for bounds. An autoresizing child receives its actual layout completion.
+    // The autoresizing child can keep its pixel-rounded size when the actual
+    // WebView grows by a fraction of a point. The canvas needs the exact bounds.
+    boundsObservation = webView.layer.observe(\.bounds, options: [.old, .new]) {
+      [weak self, weak webView] _, change in
+      guard let webView, change.oldValue?.size != change.newValue?.size else { return }
+      self?.scheduleScaleUpdate(for: webView)
+    }
+    // Also refit after layout and when a detached game view returns to a window.
     let reporter = IOSCanvasGeometryView(frame: webView.bounds)
     reporter.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     reporter.isHidden = true
@@ -84,7 +91,7 @@ import WebKit
   }
 
   private func scheduleScaleUpdate(for webView: WKWebView) {
-    guard isFixedCanvasActive else { return }
+    guard isFixedCanvasActive, webView === boundWebView else { return }
     debounceWorkItem?.cancel()
     let workItem = DispatchWorkItem { [weak self, weak webView] in
       guard let self = self, let webView = webView else { return }
@@ -134,11 +141,14 @@ import WebKit
               style.id = '__yahagi_ios_canvas_fit__';
               (document.head || document.documentElement).appendChild(style);
             }
+            // A nested game surface inherits the outer surface's transform.
             const css = `html,body{background:#000!important;}
               #game_frame,#game-container{
                 left:${Math.max(0, (width - contentWidth * scale) / 2)}px!important;
                 top:${Math.max(0, (height - contentHeight * scale) / 2)}px!important;
-                transform:scale(${scale})!important;transform-origin:0 0!important;}`;
+                transform:scale(${scale})!important;transform-origin:0 0!important;}
+              #game-container #game_frame,#game_frame #game-container{
+                left:0!important;top:0!important;transform:none!important;}`;
             if (style.textContent !== css) style.textContent = css;
           };
           const dispose = () => {
@@ -168,6 +178,7 @@ import WebKit
     bindingGeneration += 1
     geometryReporter?.removeFromSuperview()
     geometryReporter = nil
+    boundsObservation = nil
     debounceWorkItem?.cancel()
     debounceWorkItem = nil
     if let webView = boundWebView {
