@@ -17,15 +17,37 @@ import WebKit
   private weak var contentController: WKUserContentController?
   private weak var attachedWebView: WKWebView?
   private var userScript: WKUserScript?
-  private var currentTarget: String = "fps60"
+  private var currentTarget = "fps60"
+  private var foreground = false
+  private var revision = 0
+  private var gameFrame: WKFrameInfo?
+  private var gameDocument: String?
+  private var canonicalGame = false
   private var latestFps: Double?
-  private var latestFpsAt: Date = Date.distantPast
-  private var isConfigured = false
+  private var latestFpsAt = -Double.infinity
+  private var uptime: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
   @objc public init(viewController: UIViewController?, channel: FlutterMethodChannel) {
     self.viewController = viewController
     self.channel = channel
     super.init()
+    foreground = UIApplication.shared.applicationState == .active
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(didBecomeActive), name: UIApplication.didBecomeActiveNotification,
+      object: nil)
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(willResignActive), name: UIApplication.willResignActiveNotification,
+      object: nil)
+  }
+
+  @objc private func didBecomeActive() {
+    foreground = true
+    updateConfiguration()
+  }
+
+  @objc private func willResignActive() {
+    foreground = false
+    updateConfiguration()
   }
 
   @objc public func isSupported() -> Bool {
@@ -63,218 +85,119 @@ import WebKit
       }
       applyTarget(target: target, result: result)
     case "measuredFps":
-      if Date().timeIntervalSince(latestFpsAt) <= Self.sampleMaxAgeSeconds {
-        result(latestFps)
-      } else {
-        result(nil)
-      }
+      result(foreground && uptime - latestFpsAt <= Self.sampleMaxAgeSeconds ? latestFps : nil)
     default:
       result(FlutterMethodNotImplemented)
     }
   }
 
   private func configure(mode: String, result: @escaping FlutterResult) {
-    let initialTarget: String = (mode == "stable30") ? "fps30" : "fps60"
-    self.currentTarget = initialTarget
-
-    let (targetContentController, targetWebView) = resolveUserContentController()
-    guard let userContentController = targetContentController else {
+    guard ["auto", "stable60", "stable30", "highRefresh"].contains(mode) else {
       result(
-        FlutterError(
-          code: "webview_not_found",
-          message: "WKWebView is not yet available.",
-          details: nil
-        ))
+        FlutterError(code: "invalid_argument", message: "Unknown frame rate mode.", details: nil))
       return
     }
-
-    self.attachedWebView = targetWebView
-
-    // Clean up previous registration if any
-    userContentController.removeScriptMessageHandler(forName: Self.messageObjectName)
-    if let existingScript = userScript {
-      let others = userContentController.userScripts.filter { $0 !== existingScript }
-      userContentController.removeAllUserScripts()
-      others.forEach { userContentController.addUserScript($0) }
-      userScript = nil
+    guard let view = findWKWebViewInApp() ?? attachedWebView else {
+      result(
+        FlutterError(code: "webview_not_found", message: "Game WebView is not ready.", details: nil)
+      )
+      return
     }
-
-    // Register script message handler (wrapped in a weak proxy to avoid retain cycle)
-    let handlerProxy = WeakScriptMessageHandler(delegate: self)
-    userContentController.add(handlerProxy, name: Self.messageObjectName)
-
-    let scriptSource = buildInjectedScript(initialTarget: initialTarget)
-    let injectedScript = WKUserScript(
-      source: scriptSource,
-      injectionTime: .atDocumentStart,
-      forMainFrameOnly: false
-    )
-    userContentController.addUserScript(injectedScript)
-    self.userScript = injectedScript
-    self.isConfigured = true
-
-    // Evaluate broadcast immediately in case the game is already loaded
-    broadcastTarget(initialTarget, in: targetWebView)
-
+    if view !== attachedWebView {
+      let key = FlutterDartProject.lookupKey(forAsset: "assets/scripts/ios_game_frame_rate.js")
+      guard let url = Bundle.main.url(forResource: key, withExtension: nil),
+        let source = try? String(contentsOf: url, encoding: .utf8)
+      else {
+        result(
+          FlutterError(
+            code: "script_unavailable", message: "Game clock script is missing.", details: nil))
+        return
+      }
+      detach()
+      let controller = view.configuration.userContentController
+      let script = WKUserScript(
+        source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false)
+      controller.add(WeakScriptMessageHandler(delegate: self), name: Self.messageObjectName)
+      controller.addUserScript(script)
+      userScript = script
+      contentController = controller
+      attachedWebView = view
+      // Also cover a bridge attached after the current main document started.
+      view.evaluateJavaScript(source, completionHandler: nil)
+    }
+    currentTarget = mode == "highRefresh" ? "highRefresh" : (mode == "stable30" ? "fps30" : "fps60")
+    updateConfiguration()
     result(nil)
   }
 
   private func applyTarget(target: String, result: @escaping FlutterResult) {
-    guard target == "fps30" || target == "fps60" || target == "highRefresh" else {
+    guard ["fps30", "fps60", "highRefresh"].contains(target) else {
       result(
-        FlutterError(
-          code: "invalid_frame_rate_target",
-          message: "Unknown target: \(target)",
-          details: nil
-        ))
+        FlutterError(code: "invalid_frame_rate_target", message: "Unknown target.", details: nil))
       return
     }
-
-    self.currentTarget = target
-    broadcastTarget(target, in: attachedWebView ?? findWKWebViewInApp())
+    if currentTarget != target {
+      currentTarget = target
+      updateConfiguration()
+    }
     result(nil)
   }
 
-  private func broadcastTarget(_ target: String, in webView: WKWebView?) {
-    guard let targetWebView = webView ?? attachedWebView ?? findWKWebViewInApp() else { return }
-    let broadcastScript = """
-      (function() {
-        function broadcast(win, msg) {
-          try { win.postMessage(msg, '*'); } catch (_) {}
-          try {
-            for (var i = 0; i < win.frames.length; i++) {
-              broadcast(win.frames[i], msg);
-            }
-          } catch (_) {}
-        }
-        broadcast(window, { type: 'yahagi_frame_rate', target: '\(target)' });
-      })();
-      """
-    targetWebView.evaluateJavaScript(broadcastScript, completionHandler: nil)
+  private func updateConfiguration() {
+    revision += 1
+    latestFps = nil
+    latestFpsAt = -.infinity
+    sendConfiguration(active: foreground)
   }
 
-  private func buildInjectedScript(initialTarget: String) -> String {
-    return """
-      (() => {
-        'use strict';
-        if (window.__yahagiFrameRateBridgeInstalled) return;
-        window.__yahagiFrameRateBridgeInstalled = true;
-
-        let requestedTarget = '\(initialTarget)';
-
-        const postBridgeMessage = (data) => {
-          try {
-            if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.\(Self.messageObjectName)) {
-              window.webkit.messageHandlers.\(Self.messageObjectName).postMessage(data);
-            }
-          } catch (_) {}
-        };
-
-        const applyTarget = () => {
-          const ticker = window.createjs && window.createjs.Ticker;
-          if (!ticker) return false;
-          if (requestedTarget === 'highRefresh') {
-            if (typeof ticker.RAF === 'undefined') return false;
-            if (ticker.timingMode !== ticker.RAF) {
-              ticker.timingMode = ticker.RAF;
-            }
-          } else if (requestedTarget === 'fps30') {
-            if (ticker.framerate !== 30) ticker.framerate = 30;
-            if (ticker.timingMode !== ticker.TIMEOUT) {
-              ticker.timingMode = ticker.TIMEOUT;
-            }
-          } else {
-            if (ticker.framerate !== 60) ticker.framerate = 60;
-            const cappedMode = typeof ticker.RAF_SYNCHED !== 'undefined'
-              ? ticker.RAF_SYNCHED
-              : ticker.TIMEOUT;
-            if (ticker.timingMode !== cappedMode) {
-              ticker.timingMode = cappedMode;
-            }
-          }
-          return true;
-        };
-
-        window.addEventListener('message', (event) => {
-          try {
-            const data = typeof event.data === 'string'
-              ? JSON.parse(event.data)
-              : event.data;
-            if (data && data.type === 'yahagi_frame_rate' && (
-              data.target === 'fps30' ||
-              data.target === 'fps60' ||
-              data.target === 'highRefresh'
-            )) {
-              requestedTarget = data.target;
-              applyTarget();
-            }
-          } catch (_) {}
-        });
-
-        postBridgeMessage({ kind: 'ready' });
-
-        window.setInterval(() => {
-          if (!applyTarget()) return;
-          const ticker = window.createjs && window.createjs.Ticker;
-          if (!ticker || typeof ticker.getMeasuredFPS !== 'function') return;
-          const fps = Number(ticker.getMeasuredFPS());
-          if (Number.isFinite(fps) && fps >= 0) {
-            postBridgeMessage({ kind: 'sample', fps: fps });
-          }
-        }, 1000);
-      })();
-      """
+  private func sendConfiguration(active: Bool) {
+    guard let view = attachedWebView, let frame = gameFrame, let id = gameDocument else { return }
+    let config: [String: Any] = [
+      "target": currentTarget, "foreground": active, "revision": revision,
+    ]
+    view.callAsyncJavaScript(
+      "window.__yahagiIOSGameClock?.configure(id, config);",
+      arguments: ["id": id, "config": config], in: frame, in: .page, completionHandler: nil)
   }
 
-  // MARK: - WKScriptMessageHandler
   public func userContentController(
-    _ userContentController: WKUserContentController,
-    didReceive message: WKScriptMessage
+    _ userContentController: WKUserContentController, didReceive message: WKScriptMessage
   ) {
-    guard message.name == Self.messageObjectName else { return }
-
-    var kind: String?
-    var fpsValue: Double?
-
-    if let dict = message.body as? [String: Any] {
-      kind = dict["kind"] as? String
-      if let fps = dict["fps"] as? NSNumber {
-        fpsValue = fps.doubleValue
+    guard message.webView === attachedWebView, userContentController === contentController,
+      let body = message.body as? [String: Any], let id = body["id"] as? String,
+      !id.isEmpty, id.count <= 100
+    else { return }
+    switch body["kind"] as? String {
+    case "ready":
+      let canonical = body["gamePath"] as? Bool == true
+      // Prefer the /kcs2 game iframe to an unrelated CreateJS gadget.
+      guard canonical || !canonicalGame else { return }
+      if id != gameDocument { sendConfiguration(active: false) }
+      gameFrame = message.frameInfo
+      gameDocument = id
+      canonicalGame = canonical
+      updateConfiguration()
+    case "gone" where id == gameDocument:
+      gameDocument = nil
+      gameFrame = nil
+      canonicalGame = false
+      updateConfiguration()
+    case "sample":
+      guard id == gameDocument, foreground, body["target"] as? String == currentTarget,
+        body["revision"] as? Int == revision,
+        let endedAt = body["endedAtMs"] as? Double
+      else { return }
+      let ageMs = Date().timeIntervalSince1970 * 1000 - endedAt
+      guard ageMs.isFinite, ageMs >= -10, ageMs <= Self.sampleMaxAgeSeconds * 1000 else { return }
+      if let fps = body["fps"] as? Double, fps.isFinite, fps >= 0 {
+        latestFps = fps
+        latestFpsAt = uptime - max(0, ageMs) / 1000
       }
-    } else if let jsonString = message.body as? String,
-      let data = jsonString.data(using: .utf8),
-      let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-    {
-      kind = dict["kind"] as? String
-      if let fps = dict["fps"] as? NSNumber {
-        fpsValue = fps.doubleValue
-      }
-    }
-
-    if kind == "sample", let fps = fpsValue, fps >= 0 {
-      self.latestFps = fps
-      self.latestFpsAt = Date()
-    } else if kind == "ready" {
-      // Newly loaded frame announced readiness: broadcast current target
-      broadcastTarget(currentTarget, in: attachedWebView ?? findWKWebViewInApp())
+    default: break
     }
   }
 
   // MARK: - WKWebView Resolution
-  private func resolveUserContentController() -> (WKUserContentController?, WKWebView?) {
-    // Flutter removes an offstage game surface from the native view tree while
-    // settings are visible. Keep using that live WebView for mode changes.
-    if let wkWebView = findWKWebViewInApp() ?? attachedWebView {
-      let ucc = wkWebView.configuration.userContentController
-      self.contentController = ucc
-      return (ucc, wkWebView)
-    }
-    if let controller = contentController {
-      return (controller, nil)
-    }
-    return (nil, nil)
-  }
-
   private func findWKWebView(in view: UIView) -> WKWebView? {
     if let wkWebView = view as? WKWebView {
       return wkWebView
@@ -305,12 +228,28 @@ import WebKit
     return nil
   }
 
-  public func dispose() {
-    contentController?.removeScriptMessageHandler(forName: Self.messageObjectName)
+  private func detach() {
+    sendConfiguration(active: false)
+    if let controller = contentController {
+      controller.removeScriptMessageHandler(forName: Self.messageObjectName)
+      if let script = userScript {
+        let others = controller.userScripts.filter { $0 !== script }
+        controller.removeAllUserScripts()
+        others.forEach { controller.addUserScript($0) }
+      }
+    }
+    gameDocument = nil
+    gameFrame = nil
+    canonicalGame = false
     contentController = nil
     attachedWebView = nil
     userScript = nil
-    isConfigured = false
+    updateConfiguration()
+  }
+
+  public func dispose() {
+    NotificationCenter.default.removeObserver(self)
+    detach()
   }
 }
 
