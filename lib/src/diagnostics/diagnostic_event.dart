@@ -228,21 +228,46 @@ final class DiagnosticEvent {
     final sample = fresh && raw is Map ? raw : const <Object?, Object?>{};
     num? number(Object? value) =>
         value is num && value.isFinite && value >= 0 ? value : null;
-    final target = sample['target'];
+    const targets = ['fps30', 'fps60', 'highRefresh'];
+    Object? oneOf(Object? value, List<String> allowed) =>
+        allowed.contains(value) ? value : null;
     return DiagnosticEvent._(
       occurredAt: occurredAt.toUtc(),
       type: 'gameLoopSample',
       fields: <String, Object?>{
         'fresh': fresh,
         'sampleAgeMs': number(snapshot['sampleAgeMs']),
-        'target': const ['fps30', 'fps60', 'highRefresh'].contains(target)
-            ? target
-            : null,
+        'target': oneOf(sample['target'], targets),
         'visible': sample['visible'] is bool ? sample['visible'] : null,
         'gameFps': number(sample['fps']),
         'gameRenderFps': number(sample['renderFps']),
         'rafFps': number(sample['rafFps']),
         'configuredFps': number(sample['configuredFps']),
+        if (snapshot.containsKey('requestedTarget')) ...{
+          'mode': oneOf(snapshot['mode'], [
+            'auto',
+            'stable30',
+            'stable60',
+            'highRefresh',
+          ]),
+          'requestedTarget': oneOf(snapshot['requestedTarget'], targets),
+          'lowPowerMode': snapshot['lowPowerMode'] is bool
+              ? snapshot['lowPowerMode']
+              : null,
+          'thermalState': oneOf(snapshot['thermalState'], [
+            'nominal',
+            'fair',
+            'serious',
+            'critical',
+            'unknown',
+          ]),
+          'tickerPaused': sample['tickerPaused'] is bool
+              ? sample['tickerPaused']
+              : null,
+          'sampleDurationMs': number(sample['sampleDurationMs']),
+          'renderP95Ms': number(sample['renderP95Ms']),
+          'renderMaxGapMs': number(sample['renderMaxGapMs']),
+        },
       },
     );
   }

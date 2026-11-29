@@ -27,6 +27,7 @@ import 'src/ios/ios_backup_document_port.dart';
 import 'src/ios/ios_camera_geometry_host.dart';
 import 'src/ios/ios_custom_font_store.dart';
 import 'src/ios/ios_game_state_cache.dart';
+import 'src/ios/ios_game_frame_diagnostics.dart';
 import 'src/ios/ios_split_screen_host.dart';
 import 'src/ios/ios_telemetry.dart';
 import 'src/localization/record_backup_strings.dart';
@@ -649,6 +650,7 @@ Future<void> main() async {
       DiagnosticWebViewHost.flutterPlatformView;
   DiagnosticGameRenderer diagnosticRenderer() => DiagnosticGameRenderer.webgl;
   int diagnosticGeneration() => 0;
+  final gameFrameDiagnostics = IOSGameFrameDiagnostics(diagnosticRecorder);
   final diagnosticPerformanceMonitor = DiagnosticPerformanceMonitor(
     recorder: diagnosticRecorder,
     platform: diagnosticPlatform,
@@ -660,6 +662,7 @@ Future<void> main() async {
     webViewHost: diagnosticWebViewHost,
     renderer: diagnosticRenderer,
     generationId: diagnosticGeneration,
+    gamePerformanceSnapshot: gameFrameDiagnostics.missingSnapshot,
   );
   final diagnosticController = DiagnosticController(
     settings: SharedPreferencesDiagnosticSettingsStore(),
@@ -680,10 +683,12 @@ Future<void> main() async {
     ),
     performanceMonitor: diagnosticPerformanceMonitor,
     onAttachObservers: () {
+      gameFrameDiagnostics.setEnabled(true);
       gameApiEventPipeline.observer = diagnosticApiObserver;
       browserController.addListener(recordBrowserState);
     },
     onDetachObservers: () {
+      gameFrameDiagnostics.setEnabled(false);
       if (identical(gameApiEventPipeline.observer, diagnosticApiObserver)) {
         gameApiEventPipeline.observer = null;
       }

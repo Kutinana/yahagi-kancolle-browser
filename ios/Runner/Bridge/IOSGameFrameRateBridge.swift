@@ -17,7 +17,9 @@ import WebKit
   private weak var contentController: WKUserContentController?
   private weak var attachedWebView: WKWebView?
   private var userScript: WKUserScript?
+  private var mode: String?
   private var currentTarget = "fps60"
+  private var recording = false
   private var foreground = false
   private var revision = 0
   private var gameFrame: WKFrameInfo?
@@ -25,6 +27,7 @@ import WebKit
   private var canonicalGame = false
   private var latestFps: Double?
   private var latestFpsAt = -Double.infinity
+  private var latestWindowAt = -Double.infinity
   private var uptime: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
   @objc public init(viewController: UIViewController?, channel: FlutterMethodChannel) {
@@ -86,6 +89,16 @@ import WebKit
       applyTarget(target: target, result: result)
     case "measuredFps":
       result(foreground && uptime - latestFpsAt <= Self.sampleMaxAgeSeconds ? latestFps : nil)
+    case "setDiagnosticsEnabled":
+      recording = call.arguments as? Bool == true
+      updateConfiguration()
+      result(nil)
+    case "missingDiagnosticSample":
+      // Live windows are delivered as they close. Emit a heartbeat only when
+      // the foreground monitor would otherwise have no game-side evidence.
+      result(
+        recording && foreground && uptime - latestWindowAt > 8
+          ? snapshot(sample: nil) : nil)
     default:
       result(FlutterMethodNotImplemented)
     }
@@ -125,6 +138,7 @@ import WebKit
       // Also cover a bridge attached after the current main document started.
       view.evaluateJavaScript(source, completionHandler: nil)
     }
+    self.mode = mode
     currentTarget = mode == "highRefresh" ? "highRefresh" : (mode == "stable30" ? "fps30" : "fps60")
     updateConfiguration()
     result(nil)
@@ -147,17 +161,40 @@ import WebKit
     revision += 1
     latestFps = nil
     latestFpsAt = -.infinity
-    sendConfiguration(active: foreground)
+    latestWindowAt = -.infinity
+    sendConfiguration(active: foreground, diagnostics: recording)
   }
 
-  private func sendConfiguration(active: Bool) {
+  private func sendConfiguration(active: Bool, diagnostics: Bool) {
     guard let view = attachedWebView, let frame = gameFrame, let id = gameDocument else { return }
     let config: [String: Any] = [
-      "target": currentTarget, "foreground": active, "revision": revision,
+      "target": currentTarget, "foreground": active, "recording": diagnostics, "revision": revision,
     ]
     view.callAsyncJavaScript(
       "window.__yahagiIOSGameClock?.configure(id, config);",
       arguments: ["id": id, "config": config], in: frame, in: .page, completionHandler: nil)
+  }
+
+  private func snapshot(sample: [String: Any]?, ageMs: Double? = nil) -> [String: Any] {
+    let process = ProcessInfo.processInfo
+    let thermal: String
+    switch process.thermalState {
+    case .nominal: thermal = "nominal"
+    case .fair: thermal = "fair"
+    case .serious: thermal = "serious"
+    case .critical: thermal = "critical"
+    @unknown default: thermal = "unknown"
+    }
+    var data: [String: Any] = [
+      "fresh": sample != nil, "mode": mode as Any? ?? NSNull(),
+      "requestedTarget": mode == nil ? NSNull() as Any : currentTarget,
+      "lowPowerMode": process.isLowPowerModeEnabled, "thermalState": thermal,
+    ]
+    if let sample = sample {
+      data["sample"] = sample
+      data["sampleAgeMs"] = ageMs
+    }
+    return data
   }
 
   public func userContentController(
@@ -172,7 +209,7 @@ import WebKit
       let canonical = body["gamePath"] as? Bool == true
       // Prefer the /kcs2 game iframe to an unrelated CreateJS gadget.
       guard canonical || !canonicalGame else { return }
-      if id != gameDocument { sendConfiguration(active: false) }
+      if id != gameDocument { sendConfiguration(active: false, diagnostics: false) }
       gameFrame = message.frameInfo
       gameDocument = id
       canonicalGame = canonical
@@ -182,16 +219,32 @@ import WebKit
       gameFrame = nil
       canonicalGame = false
       updateConfiguration()
-    case "sample":
+    case "sample", "window":
       guard id == gameDocument, foreground, body["target"] as? String == currentTarget,
         body["revision"] as? Int == revision,
         let endedAt = body["endedAtMs"] as? Double
       else { return }
       let ageMs = Date().timeIntervalSince1970 * 1000 - endedAt
       guard ageMs.isFinite, ageMs >= -10, ageMs <= Self.sampleMaxAgeSeconds * 1000 else { return }
-      if let fps = body["fps"] as? Double, fps.isFinite, fps >= 0 {
-        latestFps = fps
-        latestFpsAt = uptime - max(0, ageMs) / 1000
+      if body["kind"] as? String == "sample" {
+        if let fps = body["fps"] as? Double, fps.isFinite, fps >= 0 {
+          latestFps = fps
+          latestFpsAt = uptime - max(0, ageMs) / 1000
+        }
+      } else if recording {
+        var sample: [String: Any] = ["target": currentTarget, "visible": true]
+        sample["tickerPaused"] = body["tickerPaused"] as? Bool
+        for key in [
+          "fps", "configuredFps", "rafFps", "renderFps", "renderP95Ms",
+          "renderMaxGapMs", "sampleDurationMs",
+        ] {
+          if let value = body[key] as? Double, value.isFinite, value >= 0 {
+            sample[key] = value
+          }
+        }
+        latestWindowAt = uptime
+        channel.invokeMethod(
+          "gameLoopSample", arguments: snapshot(sample: sample, ageMs: max(0, ageMs)))
       }
     default: break
     }
@@ -229,7 +282,7 @@ import WebKit
   }
 
   private func detach() {
-    sendConfiguration(active: false)
+    sendConfiguration(active: false, diagnostics: false)
     if let controller = contentController {
       controller.removeScriptMessageHandler(forName: Self.messageObjectName)
       if let script = userScript {
