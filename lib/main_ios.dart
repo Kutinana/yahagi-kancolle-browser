@@ -28,6 +28,7 @@ import 'src/ios/ios_camera_geometry_host.dart';
 import 'src/ios/ios_custom_font_store.dart';
 import 'src/ios/ios_game_state_cache.dart';
 import 'src/ios/ios_game_frame_diagnostics.dart';
+import 'src/ios/ios_game_renderer_setting.dart';
 import 'src/ios/ios_split_screen_host.dart';
 import 'src/ios/ios_telemetry.dart';
 import 'src/localization/record_backup_strings.dart';
@@ -648,7 +649,13 @@ Future<void> main() async {
 
   DiagnosticWebViewHost diagnosticWebViewHost() =>
       DiagnosticWebViewHost.flutterPlatformView;
-  DiagnosticGameRenderer diagnosticRenderer() => DiagnosticGameRenderer.webgl;
+  final gameRenderer = IOSGameRendererPreference(browserController.reload);
+  try {
+    await gameRenderer.read();
+  } on MissingPluginException {
+    // The scene can attach its native channels after Dart startup.
+  }
+  DiagnosticGameRenderer diagnosticRenderer() => gameRenderer.value;
   int diagnosticGeneration() => 0;
   final gameFrameDiagnostics = IOSGameFrameDiagnostics(diagnosticRecorder);
   final diagnosticPerformanceMonitor = DiagnosticPerformanceMonitor(
@@ -799,7 +806,12 @@ Future<void> main() async {
   var mainAppLaunched = false;
   void launchMainApp() {
     mainAppLaunched = true;
-    runApp(GameWorkspaceSurfacePolicy(keepInWindow: true, child: app));
+    runApp(
+      IOSGameRendererScope(
+        preference: gameRenderer,
+        child: GameWorkspaceSurfacePolicy(keepInWindow: true, child: app),
+      ),
+    );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(fcdMapController.checkForUpdates());
       unawaited(questCatalogController.checkForUpdates());

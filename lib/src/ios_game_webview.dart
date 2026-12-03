@@ -24,6 +24,7 @@ import 'package:flutter/services.dart';
 import '../l10n/app_localizations.dart';
 import 'audio/game_audio_controller.dart';
 import 'ios/ios_game_audio_port.dart';
+import 'ios/ios_game_renderer_setting.dart';
 import 'bridge/native_game_capture_script.dart';
 import 'browser/game_browser_controller.dart';
 import 'browser/game_frame_rate_port.dart';
@@ -116,9 +117,7 @@ class _IOSGameWebViewState extends State<IOSGameWebView>
   static const _audioChannel = MethodChannel(
     'app.yahagi.kancollebrowser/game_audio',
   );
-  static const _runtimeChannel = MethodChannel(
-    'app.yahagi.kancollebrowser/webview_runtime',
-  );
+  static const _runtimeChannel = IOSGameRendererPreference.channel;
 
   bool _runtimeInstalled = false;
   bool _audioPortAttached = false;
@@ -556,6 +555,8 @@ class _IOSGameWebViewState extends State<IOSGameWebView>
     if (state is String &&
         const {
           'pixiIOSCompatibilityV1',
+          'pixiExplicitVertexBinding',
+          'pixiCanvasCompatibility',
           'pixiCompatibilityHookUnavailable',
           'webglContextLost',
           'webglContextRestored',
@@ -572,9 +573,12 @@ class _IOSGameWebViewState extends State<IOSGameWebView>
     if (!_runtimeInstalled) {
       await WidgetsBinding.instance.endOfFrame;
       if (!mounted) return;
-      await _runtimeChannel.invokeMethod<void>('prepare');
+      final canvas = await _runtimeChannel.invokeMethod<bool>('prepare');
       if (!mounted) return;
       _runtimeInstalled = true;
+      if (canvas != null) {
+        IOSGameRendererScope.of(context)?.setFromNative(canvas);
+      }
     }
     // Install the native document-start audio hook before game frames load.
     // Attaching after page finish misses existing cross-origin AudioContexts.

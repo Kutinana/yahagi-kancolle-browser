@@ -71,16 +71,6 @@ String iosBackupFolderDescription(
   _ => '保存在“文件”中选择的文件夹；应用运行时自动同步。',
 };
 
-String iosNativeRendererDescription(BuildContext context) =>
-    switch (Localizations.localeOf(context).languageCode) {
-      'en' => 'WKWebView (system native)',
-      'ko' => 'WKWebView (시스템 기본)',
-      'ja' => 'WKWebView（システム標準）',
-      'zh' when Localizations.localeOf(context).scriptCode == 'Hant' =>
-        'WKWebView（系統原生）',
-      _ => 'WKWebView（系统原生）',
-    };
-
 String iosFrameRateUnavailableDescription(
   BuildContext context,
 ) => switch (Localizations.localeOf(context).languageCode) {

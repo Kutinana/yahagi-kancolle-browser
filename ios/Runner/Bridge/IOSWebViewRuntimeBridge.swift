@@ -5,6 +5,8 @@ import WebKit
 /// Installs iOS-only WebKit safeguards before the first real navigation.
 final class IOSWebViewRuntimeBridge: NSObject, WKScriptMessageHandler {
   private static let messageName = "YahagiWebViewRuntime"
+  private static let canvasPreferenceKey = "yahagi.ios.gameRenderer.canvas2D"
+  private var prefersCanvas: Bool { UserDefaults.standard.bool(forKey: Self.canvasPreferenceKey) }
   private weak var viewController: UIViewController?
   private weak var webView: WKWebView?
   private let channel: FlutterMethodChannel
@@ -19,6 +21,16 @@ final class IOSWebViewRuntimeBridge: NSObject, WKScriptMessageHandler {
 
   func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
     switch call.method {
+    case "getCanvasRenderer":
+      result(prefersCanvas)
+    case "setCanvasRenderer":
+      guard let canvas = call.arguments as? Bool else {
+        result(
+          FlutterError(
+            code: "invalid_argument", message: "Expected renderer preference.", details: nil))
+        return
+      }
+      setCanvasRenderer(canvas, result: result)
     case "prepare":
       generation += 1
       prepare(generation: generation, attempts: 20, result: result)
@@ -55,13 +67,10 @@ final class IOSWebViewRuntimeBridge: NSObject, WKScriptMessageHandler {
       return
     }
     if target === webView, delegate === navigationDelegate {
-      result(nil)
+      result(prefersCanvas)
       return
     }
-    let key = FlutterDartProject.lookupKey(forAsset: "assets/scripts/ios_webgl_compatibility.js")
-    guard let url = Bundle.main.url(forResource: key, withExtension: nil),
-      let source = try? String(contentsOf: url, encoding: .utf8)
-    else {
+    guard let installed = rendererScript(canvas: prefersCanvas) else {
       result(
         FlutterError(
           code: "script_unavailable", message: "WebView compatibility script is missing.",
@@ -81,8 +90,6 @@ final class IOSWebViewRuntimeBridge: NSObject, WKScriptMessageHandler {
     ) { [weak self] in
       self?.report("webContentProcessTerminated")
     }
-    let installed = WKUserScript(
-      source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false)
     let content = target.configuration.userContentController
     content.add(self, name: Self.messageName)
     content.addUserScript(installed)
@@ -90,7 +97,52 @@ final class IOSWebViewRuntimeBridge: NSObject, WKScriptMessageHandler {
     navigationDelegate = proxy
     webView = target
     target.navigationDelegate = proxy
-    result(nil)
+    result(prefersCanvas)
+  }
+
+  private func rendererScript(canvas: Bool) -> WKUserScript? {
+    let key = FlutterDartProject.lookupKey(forAsset: "assets/scripts/ios_webgl_compatibility.js")
+    guard let url = Bundle.main.url(forResource: key, withExtension: nil),
+      let source = try? String(contentsOf: url, encoding: .utf8)
+    else { return nil }
+    return WKUserScript(
+      source: "(\(source)\n)(\(canvas));",
+      injectionTime: .atDocumentStart, forMainFrameOnly: false)
+  }
+
+  private func setCanvasRenderer(_ canvas: Bool, result: FlutterResult) {
+    guard canvas != prefersCanvas else {
+      result(false)
+      return
+    }
+    if let view = webView, let old = script {
+      guard let replacement = rendererScript(canvas: canvas) else {
+        result(
+          FlutterError(
+            code: "script_unavailable", message: "Game renderer script is missing.", details: nil))
+        return
+      }
+      // WebKit exposes only bulk removal. Keep the order and content worlds
+      // of the other document-start hooks (including audio and game capture).
+      let controller = view.configuration.userContentController
+      let scripts = controller.userScripts
+      guard let index = scripts.firstIndex(where: { $0 === old || $0.source == old.source }) else {
+        result(
+          FlutterError(
+            code: "renderer_unavailable", message: "Game renderer script is detached.", details: nil
+          ))
+        return
+      }
+      // Take a snapshot before removal: the bridged userScripts list can
+      // reflect removeAllUserScripts() even after it was read into a local.
+      let updated = scripts.enumerated().map { $0.offset == index ? replacement : $0.element }
+      controller.removeAllUserScripts()
+      updated.forEach { controller.addUserScript($0) }
+      script = replacement
+    }
+    UserDefaults.standard.set(canvas, forKey: Self.canvasPreferenceKey)
+    let scheme = webView?.url?.scheme
+    result(scheme == "https" || scheme == "http")
   }
 
   private func detach() {
@@ -119,8 +171,9 @@ final class IOSWebViewRuntimeBridge: NSObject, WKScriptMessageHandler {
       let body = message.body as? [String: String],
       let state = body["state"],
       [
-        "pixiIOSCompatibilityV1", "pixiCompatibilityHookUnavailable", "webglContextLost",
-        "webglContextRestored", "webglContextCreationFailed",
+        "pixiIOSCompatibilityV1", "pixiExplicitVertexBinding", "pixiCanvasCompatibility",
+        "pixiCompatibilityHookUnavailable",
+        "webglContextLost", "webglContextRestored", "webglContextCreationFailed",
       ].contains(state)
     else { return }
     report(state)

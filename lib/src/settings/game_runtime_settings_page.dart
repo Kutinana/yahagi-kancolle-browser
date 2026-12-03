@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../ios/ios_platform_support.dart';
+import '../ios/ios_game_renderer_setting.dart';
 
 import '../../l10n/app_localizations.dart';
 import '../audio/game_audio_controller.dart';
@@ -101,13 +102,7 @@ class GameRuntimeSettingsPage extends StatelessWidget with SettingsUIHelpers {
               _divider(context),
           ],
           if (isIOSPlatform)
-            SizedBox(
-              width: double.infinity,
-              child: buildActionTile(
-                title: l10n.gameRenderingModeTitle,
-                subtitle: iosNativeRendererDescription(context),
-              ),
-            ),
+            IOSGameRendererSetting(isBattleActive: isBattleActive),
           if (isIOSPlatform && gameFrameRateSettingsController != null)
             _divider(context),
           if (gameFrameRateSettingsController case final frameRate?)
