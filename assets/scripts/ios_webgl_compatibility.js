@@ -74,8 +74,9 @@
     const sprite = pixi.CanvasSpriteRenderer?.prototype;
     // The recovery hooks below rely on Pixi 4.8 internals. Leave other
     // versions and partial builds on the existing renderer selection path.
-    if (!/^4\.8\./.test(pixi.VERSION) || !display || !pixi.Texture ||
-        ![text?.updateText, webgl?.handleContextRestored, canvas?.render, sprite?.render]
+    if (!/^4\.8\./.test(pixi.VERSION) || !display || !pixi.utils?.BaseTextureCache ||
+        ![text?.updateText, pixi.Texture?.addToCache, pixi.BaseTexture?.removeFromCache,
+          webgl?.handleContextRestored, canvas?.render, sprite?.render]
           .every(method => typeof method === 'function')) {
       report('pixiCompatibilityHookUnavailable');
       return;
@@ -105,6 +106,19 @@
     text.updateText = function() {
       if (firstUse(this.canvas)) this.dirty = true;
       return updateText.apply(this, arguments);
+    };
+
+    // Pixi 4 caches even private, generated Text canvases globally. A label
+    // removed without destroy() would pin its backing store indefinitely.
+    const add = pixi.Texture.addToCache;
+    pixi.Texture.addToCache = function(texture, id) {
+      const base = texture?.baseTexture;
+      if (typeof id === 'string' && /^text_\d+$/.test(id) && id === base?.source?._pixiId &&
+          pixi.utils.BaseTextureCache[id] === base) {
+        pixi.BaseTexture.removeFromCache(id);
+        return;
+      }
+      return add.apply(this, arguments);
     };
 
     for (const method of ['_initCachedDisplayObject', '_initCachedDisplayObjectCanvas']) {
