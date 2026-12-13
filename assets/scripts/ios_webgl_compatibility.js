@@ -1,4 +1,4 @@
-/* yahagi-ios-webgl-compatibility-v2 */
+/* yahagi-ios-webgl-compatibility-v3 */
 (preferCanvas => {
   'use strict';
   const host = location.hostname.toLowerCase();
@@ -15,6 +15,175 @@
   };
   const patched = new WeakSet();
   const gameDocument = /^\/kcs2(?:\/|$)/i.test(location.pathname);
+
+  // Pixi 4.8 keeps the renderer ID across context restores. Its own restore
+  // rebuilds the programs but leaves per-object geometry and pooled buffers
+  // under that ID. An old Graphics draw can then use the preceding sprite's
+  // indices and interpret its UVs as red/green vertex colors.
+  const renewedGeometry = new WeakMap();
+  function resetGeometry(renderer) {
+    const {graphics, mesh, particle} = renderer.plugins;
+    if (graphics?.graphicsDataPool) graphics.graphicsDataPool.length = 0;
+    const installed = renewedGeometry.has(renderer);
+    renewedGeometry.set(renderer, new WeakSet());
+    if (installed) return;
+
+    // Invalidate once, on first use, including off-stage objects and stencil
+    // masks. Keep other renderers' entries and never retain the scene graph.
+    const guard = (plugin, method, key) => {
+      const original = plugin?.[method];
+      if (typeof original !== 'function') return;
+      plugin[method] = function(object) {
+        const cache = object?.[key];
+        const renewed = renewedGeometry.get(renderer);
+        if (cache && !renewed.has(cache)) {
+          delete cache[renderer.CONTEXT_UID];
+          renewed.add(cache);
+        }
+        return original.apply(this, arguments);
+      };
+    };
+    guard(graphics, 'render', '_webGL');
+    guard(graphics, 'updateGraphics', '_webGL');
+    guard(mesh, 'render', '_glDatas');
+    guard(particle, 'render', '_glBuffers');
+  }
+
+  function prepareRestore(renderer) {
+    resetGeometry(renderer);
+    renderer.currentRenderer = renderer.emptyRenderer;
+    renderer.state.nativeVaoExtension = renderer.gl.getExtension('OES_vertex_array_object');
+    const manager = renderer.textureManager;
+    // removeAll() only clears _glTextures. The old manager would otherwise
+    // receive every later upload and keep its entire texture list alive.
+    for (const texture of manager._managedTextures || []) {
+      if (!texture) continue;
+      texture.off('update', manager.updateTexture, manager);
+      texture.off('dispose', manager.destroyTexture, manager);
+      if (texture._glRenderTargets) delete texture._glRenderTargets[renderer.CONTEXT_UID];
+    }
+    const filters = renderer.filterManager;
+    if (filters?.onContextChange) renderer.off('context', filters.onContextChange, filters);
+  }
+
+  function installRecovery(pixi) {
+    const text = pixi.Text?.prototype;
+    const display = pixi.DisplayObject?.prototype;
+    const webgl = pixi.WebGLRenderer?.prototype;
+    const canvas = pixi.CanvasRenderer?.prototype;
+    const sprite = pixi.CanvasSpriteRenderer?.prototype;
+    // The recovery hooks below rely on Pixi 4.8 internals. Leave other
+    // versions and partial builds on the existing renderer selection path.
+    if (!/^4\.8\./.test(pixi.VERSION) || !display || !pixi.Texture ||
+        ![text?.updateText, webgl?.handleContextRestored, canvas?.render, sprite?.render]
+          .every(method => typeof method === 'function')) {
+      report('pixiCompatibilityHookUnavailable');
+      return;
+    }
+
+    let renewed = null;
+    const firstUse = key => {
+      if (!renewed || !key || renewed.has(key)) return false;
+      renewed.add(key);
+      return true;
+    };
+    function invalidateBitmaps() {
+      renewed = new WeakSet();
+      // Pixi's fast rectangles are tinted copies of this offscreen canvas.
+      const white = pixi.Texture.WHITE?.baseTexture?.source;
+      const ctx = white?.getContext?.('2d');
+      if (ctx) {
+        // Reset state too: a restarted backend may have reverted to black
+        // while the JS context still thinks its fillStyle is already white.
+        white.width = white.width;
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(0, 0, white.width, white.height);
+      }
+    }
+
+    const updateText = text.updateText;
+    text.updateText = function() {
+      if (firstUse(this.canvas)) this.dirty = true;
+      return updateText.apply(this, arguments);
+    };
+
+    for (const method of ['_initCachedDisplayObject', '_initCachedDisplayObjectCanvas']) {
+      const init = display[method];
+      if (typeof init !== 'function') continue;
+      display[method] = function() {
+        if (firstUse(this._cacheData) && this._cacheData.sprite) {
+          this.cacheAsBitmap = false;
+          this.cacheAsBitmap = true;
+        }
+        return init.apply(this, arguments);
+      };
+    }
+
+    const restore = webgl.handleContextRestored;
+    webgl.handleContextRestored = function() {
+      try {
+        prepareRestore(this);
+        invalidateBitmaps();
+      } catch (_) {
+        report('pixiRecoveryFailed');
+      }
+      return restore.apply(this, arguments);
+    };
+
+    monitorCanvas(canvas, invalidateBitmaps);
+    const draw = sprite.render;
+    sprite.render = function(item) {
+      if (item.tint !== 0xffffff && firstUse(item._texture)) {
+        item._texture.tintCache = null;
+        item._texture._updateID++;
+      }
+      return draw.apply(this, arguments);
+    };
+    report('pixiRecoveryInstalled');
+  }
+
+  function monitorCanvas(canvas, invalidateBitmaps) {
+    // A WebKit GPU process restart can silently clear *all* Canvas 2D
+    // backing stores, including detached text canvases, without dispatching
+    // contextrestored. Check only our own opaque pixel on visible 2D frames.
+    let probe, armed = false, lastFrame = 0, nextCheck = 0, reported = false;
+    function checkCanvas() {
+      if (!probe) {
+        const pixel = document.createElement('canvas');
+        pixel.width = pixel.height = 1;
+        probe = pixel.getContext('2d');
+        if (!probe) return;
+      }
+      if (armed && probe.getImageData(0, 0, 1, 1).data[3] === 0) {
+        armed = false;
+        invalidateBitmaps();
+        report('pixiCanvasBackingLost');
+      }
+      if (!armed) {
+        probe.fillRect(0, 0, 1, 1);
+        armed = probe.getImageData(0, 0, 1, 1).data[3] === 255;
+      }
+    }
+    const render = canvas.render;
+    canvas.render = function(stage, target) {
+      if (!target && !document.hidden) {
+        const now = performance.now();
+        if (now >= nextCheck || now - lastFrame > 250) {
+          nextCheck = now + 1000;
+          try {
+            checkCanvas();
+          } catch (_) {
+            if (!reported) report('pixiRecoveryFailed');
+            reported = true;
+          }
+        }
+        lastFrame = now;
+      }
+      return render.apply(this, arguments);
+    };
+    document.addEventListener('contextrestored', invalidateBitmaps, true);
+  }
+
   const apply = pixi => {
     const settings = pixi && pixi.settings;
     if (!settings || patched.has(settings) ||
@@ -31,20 +200,19 @@
           typeof pixi.CanvasRenderer === 'function' && typeof pixi.utils?.isWebGLSupported === 'function') {
         pixi.utils.isWebGLSupported = () => false;
         report('pixiCanvasCompatibility');
-        return;
-      }
-      settings.CAN_UPLOAD_SAME_BUFFER = false;
-      settings.PRECISION_FRAGMENT = 'highp';
-      const vao = pixi.glCore?.VertexArrayObject;
-      if (gameDocument && /^4\./.test(pixi.VERSION) && typeof vao?.FORCE_NATIVE === 'boolean') {
-        // In Pixi 4 this flag bypasses OES_vertex_array_object. Sprite batches
-        // and graphics masks then rebind their vertex attributes when switching
-        // buffers, while retaining WebGL and multi-texture batching.
-        vao.FORCE_NATIVE = true;
-        report('pixiExplicitVertexBinding');
       } else {
-        report('pixiIOSCompatibilityV1');
+        settings.CAN_UPLOAD_SAME_BUFFER = false;
+        settings.PRECISION_FRAGMENT = 'highp';
+        const vao = pixi.glCore?.VertexArrayObject;
+        if (gameDocument && /^4\./.test(pixi.VERSION) && typeof vao?.FORCE_NATIVE === 'boolean') {
+          // Bypass OES_vertex_array_object while retaining multi-texture batching.
+          vao.FORCE_NATIVE = true;
+          report('pixiExplicitVertexBinding');
+        } else {
+          report('pixiIOSCompatibilityV1');
+        }
       }
+      if (gameDocument) installRecovery(pixi);
     } catch (_) {
       report('pixiCompatibilityHookUnavailable');
     }

@@ -172,7 +172,8 @@ final class IOSWebViewRuntimeBridge: NSObject, WKScriptMessageHandler {
       let state = body["state"],
       [
         "pixiIOSCompatibilityV1", "pixiExplicitVertexBinding", "pixiCanvasCompatibility",
-        "pixiCompatibilityHookUnavailable",
+        "pixiCompatibilityHookUnavailable", "pixiRecoveryInstalled", "pixiRecoveryFailed",
+        "pixiCanvasBackingLost",
         "webglContextLost", "webglContextRestored", "webglContextCreationFailed",
       ].contains(state)
     else { return }
