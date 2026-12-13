@@ -128,8 +128,8 @@ import WebKit
         let runtime = window[key];
         if (!runtime) {
           const apply = () => {
-            if (document.querySelector('#ooi-page, #ooi-game, #flashWrap')) return;
-            if (!document.querySelector('#game_frame, #game-container')) return;
+            const ooi = document.querySelector('#ooi-page, #ooi-game, #flashWrap');
+            if (!ooi && !document.querySelector('#game_frame, #game-container')) return;
             const pageScale = window.visualViewport?.scale || 1;
             const {width: nativeWidth, height: nativeHeight, contentWidth, contentHeight} = runtime.size;
             const width = nativeWidth / pageScale;
@@ -141,9 +141,18 @@ import WebKit
               style.id = '__yahagi_ios_canvas_fit__';
               (document.head || document.documentElement).appendChild(style);
             }
-            // A nested game surface inherits the outer surface's transform.
-            const css = `html,body{background:#000!important;}
+            // Keep the site's chrome out of the backing layer even when
+            // WebKit temporarily drops the composited game frame. Keep OOI's
+            // own positioning and don't hide dialogs or the login page.
+            const css = ooi ? `
+              #ooi-header,#ooi-footer,#spacing_top{display:none!important;}
+              html,body,#ooi-game,#flashWrap,#externalswf,#htmlWrap{background-color:#000!important;}`
+              : `html,body{background:#000!important;}
+              .naviapp,#ntg-recommend,#spacing_top,#dmm-ntgnavi{display:none!important;}
+              :is(header,nav,[role="banner"]):not(#game-container *,#game_frame *,dialog *):not(:has(#game_frame,#game-container,dialog,input)){
+                visibility:hidden!important;}
               #game_frame,#game-container{
+                background-color:#000!important;
                 left:${Math.max(0, (width - contentWidth * scale) / 2)}px!important;
                 top:${Math.max(0, (height - contentHeight * scale) / 2)}px!important;
                 transform:scale(${scale})!important;transform-origin:0 0!important;}
