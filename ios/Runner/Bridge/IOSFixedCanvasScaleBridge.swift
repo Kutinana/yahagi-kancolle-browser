@@ -144,8 +144,11 @@ import WebKit
             // Keep the site's chrome out of the backing layer even when
             // WebKit temporarily drops the composited game frame. Keep OOI's
             // own positioning and don't hide dialogs or the login page.
+            // Clip overflow at the source bounds, before WebKit resamples the
+            // layer. A clip on the scaled view can still mix in outside pixels.
             const css = ooi ? `
               #ooi-header,#ooi-footer,#spacing_top{display:none!important;}
+              #externalswf,#htmlWrap{overflow:hidden!important;}
               html,body,#ooi-game,#flashWrap,#externalswf,#htmlWrap{background-color:#000!important;}`
               : `html,body{background:#000!important;}
               .naviapp,#ntg-recommend,#spacing_top,#dmm-ntgnavi{display:none!important;}
@@ -153,6 +156,7 @@ import WebKit
                 visibility:hidden!important;}
               #game_frame,#game-container{
                 background-color:#000!important;
+                overflow:hidden!important;
                 left:${Math.max(0, (width - contentWidth * scale) / 2)}px!important;
                 top:${Math.max(0, (height - contentHeight * scale) / 2)}px!important;
                 transform:scale(${scale})!important;transform-origin:0 0!important;}
