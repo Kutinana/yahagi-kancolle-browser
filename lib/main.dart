@@ -48,6 +48,7 @@ import 'src/browser/game_toolbar_display_controller.dart';
 import 'src/browser/game_screenshot_controller.dart';
 import 'src/browser/game_surface_boundary.dart';
 import 'src/browser/game_surface_viewport.dart';
+import 'src/ios/ios_fullscreen_camera_setting.dart';
 import 'src/layout/window_layout_controller.dart';
 import 'src/browser/game_workspace_visibility.dart';
 import 'src/browser/game_environment_host.dart';
@@ -1308,7 +1309,9 @@ class YahagiApp extends StatelessWidget {
                       .resolveTextScaler(MediaQuery.textScalerOf(context)),
                 ),
                 child: CameraAvoidanceViewport(
-                  enabled: layoutSettingsController.cameraAvoidanceEnabled,
+                  enabled:
+                      layoutSettingsController.cameraAvoidanceEnabled &&
+                      !IOSFullscreenCameraScope.ignoresSpacing(context),
                   distance: layoutSettingsController.cameraAvoidanceDistance,
                   child: Stack(
                     children: [
@@ -2437,6 +2440,7 @@ class _YahagiShellState extends State<YahagiShell> with WidgetsBindingObserver {
 
   void _setGameFullscreen(bool fullscreen) {
     if (_gameFullscreen == fullscreen) return;
+    IOSFullscreenCameraScope.setFullscreen(context, fullscreen);
     setState(() => _gameFullscreen = fullscreen);
     _fitGameScreenAfterFrame();
   }

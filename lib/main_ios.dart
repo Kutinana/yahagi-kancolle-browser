@@ -25,6 +25,7 @@ import 'main.dart';
 import 'src/backup/record_backup.dart';
 import 'src/ios/ios_backup_document_port.dart';
 import 'src/ios/ios_camera_geometry_host.dart';
+import 'src/ios/ios_fullscreen_camera_setting.dart';
 import 'src/ios/ios_custom_font_store.dart';
 import 'src/ios/ios_game_state_cache.dart';
 import 'src/ios/ios_game_frame_diagnostics.dart';
@@ -650,6 +651,9 @@ Future<void> main() async {
   DiagnosticWebViewHost diagnosticWebViewHost() =>
       DiagnosticWebViewHost.flutterPlatformView;
   final gameRenderer = IOSGameRendererPreference(browserController.reload);
+  final fullscreenCamera = IOSFullscreenCameraPreference(
+    await SharedPreferences.getInstance(),
+  );
   try {
     await gameRenderer.read();
   } on MissingPluginException {
@@ -809,7 +813,10 @@ Future<void> main() async {
     runApp(
       IOSGameRendererScope(
         preference: gameRenderer,
-        child: GameWorkspaceSurfacePolicy(keepInWindow: true, child: app),
+        child: IOSFullscreenCameraScope(
+          preference: fullscreenCamera,
+          child: GameWorkspaceSurfacePolicy(keepInWindow: true, child: app),
+        ),
       ),
     );
     WidgetsBinding.instance.addPostFrameCallback((_) {

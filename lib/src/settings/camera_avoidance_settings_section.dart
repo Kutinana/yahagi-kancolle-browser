@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:yahagi_kancolle_browser/l10n/app_localizations.dart';
 
+import '../ios/ios_fullscreen_camera_setting.dart';
+import '../ios/ios_platform_support.dart';
 import '../theme/app_palette.dart';
 import 'camera_avoidance_settings.dart';
 import 'layout_settings_controller.dart';
@@ -70,6 +72,8 @@ class CameraAvoidanceSettingsSection extends StatelessWidget
                 ],
               ),
             ),
+          if (controller.cameraAvoidanceEnabled && isIOSPlatform)
+            const IOSFullscreenCameraSetting(),
         ],
       );
     },
