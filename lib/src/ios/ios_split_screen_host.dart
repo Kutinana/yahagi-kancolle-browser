@@ -6,6 +6,20 @@ import 'package:flutter/widgets.dart';
 
 import '../settings/display_mode_controller.dart';
 import '../settings/display_mode_store.dart';
+import 'ios_duo_layouts.dart';
+
+const _channel = MethodChannel('app.yahagi.kancollebrowser/split_screen');
+
+Future<Map<Object?, Object?>?> _readGeometry() async {
+  try {
+    return await _channel.invokeMapMethod<Object?, Object?>('getGeometry');
+  } on PlatformException {
+    return null;
+  } on MissingPluginException {
+    // Native registration can lag the first Flutter frame.
+    return null;
+  }
+}
 
 /// Gives a landscape layout the long axis of a Duo split-screen window.
 /// Keep the same subtree (including WKWebView) mounted across all rotations.
@@ -19,15 +33,15 @@ final class IOSSplitScreenHost extends StatefulWidget {
   final DisplayModeController displayModeController;
   final Widget child;
 
+  static Future<bool?> initialHingeState() async =>
+      (await _readGeometry())?['hingeIsOpen'] as bool?;
+
   @override
   State<IOSSplitScreenHost> createState() => _IOSSplitScreenHostState();
 }
 
 final class _IOSSplitScreenHostState extends State<IOSSplitScreenHost>
     with WidgetsBindingObserver {
-  static const _channel = MethodChannel(
-    'app.yahagi.kancollebrowser/split_screen',
-  );
   Size? _windowSize;
   int _splitQuarterTurns = 0;
   bool _refreshPending = false;
@@ -60,18 +74,12 @@ final class _IOSSplitScreenHostState extends State<IOSSplitScreenHost>
     WidgetsBinding.instance.scheduleFrame();
   }
 
-  Future<void> _read() async {
-    try {
-      _accept(await _channel.invokeMethod<Object?>('getGeometry'));
-    } on PlatformException {
-      // Use the ordinary window layout when native geometry is unavailable.
-    } on MissingPluginException {
-      // Native registration can lag the first Flutter frame.
-    }
-  }
+  Future<void> _read() async => _accept(await _readGeometry());
 
   void _accept(Object? value) {
     if (!mounted || value is! Map) return;
+    // A hinge transition can arrive before the window changes size.
+    IOSDuoLayoutScope.read(context)?.updateHinge(value['hingeIsOpen'] as bool?);
     final width = value['width'];
     final height = value['height'];
     if (width is! num ||

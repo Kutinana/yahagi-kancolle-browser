@@ -8,7 +8,16 @@ class DisplayModeController extends ChangeNotifier {
   final DisplayModeStore _store;
   late DisplayMode _displayMode;
 
-  DisplayMode get displayMode => _displayMode;
+  DisplayMode? _override;
+  DisplayMode get generalDisplayMode => _displayMode;
+  DisplayMode get displayMode => _override ?? _displayMode;
+
+  /// A temporary layout must never overwrite the user's general preference.
+  void setDisplayModeOverride(DisplayMode? mode) {
+    final previous = displayMode;
+    _override = mode;
+    if (displayMode != previous) notifyListeners();
+  }
 
   static Future<DisplayModeController> load(DisplayModeStore store) async {
     final controller = DisplayModeController._(store);

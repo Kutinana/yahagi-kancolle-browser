@@ -6,7 +6,8 @@ final class IOSSplitScreenBridge {
   private weak var viewController: UIViewController?
   private let channel: FlutterMethodChannel
   private let reporter = IOSSplitScreenGeometryView()
-  private var hingeIsOpen = false
+  // Absence of hinge information is distinct from a closed Duo.
+  private var hingeIsOpen: Bool?
   private var lastGeometry: NSDictionary?
 
   init(viewController: UIViewController, channel: FlutterMethodChannel) {
@@ -23,9 +24,11 @@ final class IOSSplitScreenBridge {
     if #available(iOS 27.1, *) {
       viewController.view.addInteraction(
         UIHingeInteraction { [weak self] _, update in
-          self?.hingeIsOpen = update.hinge.map {
-            $0.status == .fullyOpen || $0.status == .partiallyOpen
-          } ?? false
+          switch update.hinge?.status {
+          case .closed: self?.hingeIsOpen = false
+          case .partiallyOpen, .fullyOpen: self?.hingeIsOpen = true
+          default: self?.hingeIsOpen = nil
+          }
           self?.refresh()
         })
     }
@@ -46,7 +49,8 @@ final class IOSSplitScreenBridge {
       "width": size.width, "height": size.height,
       "isSplitScreen": false, "quarterTurns": 0,
     ]
-    guard #available(iOS 27.1, *), hingeIsOpen,
+    payload["hingeIsOpen"] = hingeIsOpen
+    guard #available(iOS 27.1, *), hingeIsOpen == true,
       let scene = view.window?.windowScene
     else { return payload }
 

@@ -30,6 +30,7 @@ import 'src/ios/ios_custom_font_store.dart';
 import 'src/ios/ios_game_state_cache.dart';
 import 'src/ios/ios_game_frame_diagnostics.dart';
 import 'src/ios/ios_game_renderer_setting.dart';
+import 'src/ios/ios_duo_layouts.dart';
 import 'src/ios/ios_split_screen_host.dart';
 import 'src/ios/ios_telemetry.dart';
 import 'src/localization/record_backup_strings.dart';
@@ -200,6 +201,11 @@ Future<void> main() async {
   final displayModeController = await DisplayModeController.load(
     SharedPreferencesDisplayModeStore(),
   );
+  final duoLayouts = IOSDuoLayouts(
+    displayModeController,
+    await SharedPreferences.getInstance(),
+  );
+  duoLayouts.updateHinge(await IOSSplitScreenHost.initialHingeState());
   final gameFrameRateSettingsController =
       await GameFrameRateSettingsController.load(
         SharedPreferencesGameFrameRateSettingsStore(),
@@ -815,7 +821,10 @@ Future<void> main() async {
         preference: gameRenderer,
         child: IOSFullscreenCameraScope(
           preference: fullscreenCamera,
-          child: GameWorkspaceSurfacePolicy(keepInWindow: true, child: app),
+          child: IOSDuoLayoutScope(
+            notifier: duoLayouts,
+            child: GameWorkspaceSurfacePolicy(keepInWindow: true, child: app),
+          ),
         ),
       ),
     );
